@@ -142,6 +142,12 @@ class JSONDataclass(metaclass=JSONDataclassMeta):
                     init_args[f.name] = [inner_type.from_data(i) for i in raw_value]
                 else:
                     init_args[f.name] = [inner_type(v) for v in raw_value]
+            elif get_origin(field_type) is dict:
+                key_type, value_type = get_args(field_type)
+                if isinstance(value_type, type) and issubclass(value_type, JSONDataclass):
+                    init_args[f.name] = {key_type(k): value_type.from_data(v) for k, v in raw_value.items()}
+                else:
+                    init_args[f.name] = {key_type(k): value_type(v) for k, v in raw_value.items()}
             else:
                 init_args[f.name] = field_type(raw_value)
 
@@ -162,11 +168,16 @@ class JSONDataclass(metaclass=JSONDataclassMeta):
 
             value = getattr(self, f.name)
 
-            # Handle JSONDataclass and lists
+            # Handle JSONDataclass, lists and dicts
             if isinstance(value, JSONDataclass):
                 value = value.to_dict()
             elif isinstance(value, list):
                 value = [v.to_dict() if isinstance(v, JSONDataclass) else v for v in value]
+            elif isinstance(value, dict):
+                value = {
+                    key: raw_value.to_dict() if isinstance(value, JSONDataclass) else raw_value
+                    for key, raw_value in value.items()
+                }
 
             # Build the nested dictionary structure
             current_level = data
