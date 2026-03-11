@@ -30,8 +30,7 @@ class TzofarClient:
     async def get_versions(self, force=False) -> Versions:
         response = await self.client.get("https://api.tzevaadom.co.il/lists-versions")
         response.raise_for_status()
-        json_data = await response.json()
-        return Versions.from_data(json_data)
+        return Versions.from_data(response.json())
 
     def get_versions_sync(self, force=False) -> Versions:
         try:
@@ -44,8 +43,7 @@ class TzofarClient:
         versions = await self.get_versions(force=force)
         response = await self.client.get(f"https://www.tzevaadom.co.il/static/cities.json?v={versions.cities}")
         response.raise_for_status()
-        json_data = await response.json()
-        return CityData.from_data(json_data)
+        return CityData.from_data(response.json())
 
     def get_cities_sync(self, force=False) -> CityData:
         try:
@@ -58,8 +56,7 @@ class TzofarClient:
         versions = await self.get_versions(force=force)
         response = await self.client.get(f"https://www.tzevaadom.co.il/static/polygons.json?v={versions.polygons}")
         response.raise_for_status()
-        json_data = await response.json()
-        return Polygons.from_data(json_data)
+        return Polygons.from_data(response.json())
 
     def get_polygons_sync(self, force=False) -> Polygons:
         try:
@@ -70,8 +67,7 @@ class TzofarClient:
     async def get_all_alerts(self) -> Alerts:
         response = await self.client.get("https://www.tzevaadom.co.il/static/historical/all.json")
         response.raise_for_status()
-        json_data = await response.json()
-        return Alerts.from_data(json_data)
+        return Alerts.from_data(response.json())
 
     def get_all_alerts_sync(self) -> Alerts:
         try:
