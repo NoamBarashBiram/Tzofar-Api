@@ -1,5 +1,6 @@
 import requests
 import folium
+import numpy as np
 from shapely.geometry import shape, Polygon, box
 from shapely.ops import unary_union
 
@@ -12,7 +13,7 @@ class TrajectoryMap:
     def fetch_country_boundary(self, country_name):
         """Fetches the live OSM boundary for a specific country via Nominatim."""
         try:
-            headers = {'User-Agent': 'TzofarTrajectoryAnalysis/1.0'}
+            headers = {'User-Agent': 'TzofarTrajectoryAnalysis/1.6'}
             osm_url = f"https://nominatim.openstreetmap.org/search?q={country_name}&format=json&polygon_geojson=1&limit=1"
             response = requests.get(osm_url, headers=headers).json()
             
@@ -26,7 +27,7 @@ class TrajectoryMap:
                         'fillColor': '#ffaf00',
                         'color': 'orange',
                         'weight': 2,
-                        'fillOpacity': 0.3
+                        'fillOpacity': 0.2
                     }
                 ).add_to(self.m)
                 self.target_shapely = shape(geojson)
@@ -49,7 +50,7 @@ class TrajectoryMap:
         ).add_to(self.m)
 
     def add_uncertainty_sleeve(self, c_upper, c_lower, p_upper_end, p_lower_end):
-        """Creates a continuous clipped uncertainty sleeve."""
+        """Creates a continuous uncertainty sleeve with zero gaps using Centroid-Overlap."""
         cone_coords = [
             (c_upper[0], c_upper[1]), (p_upper_end[0], p_upper_end[1]),
             (p_lower_end[0], p_lower_end[1]), (c_lower[0], c_lower[1]),
@@ -58,64 +59,46 @@ class TrajectoryMap:
         cone_shapely = Polygon([(p[1], p[0]) for p in cone_coords]) # lng, lat
 
         if self.target_shapely:
-            # Get bounds of the target country
-            min_lng, min_lat, max_lng, max_lat = self.target_shapely.bounds
+            # 1. Calculate the 'Impact Zone' (Cone INTERSECT Country)
+            target_poly = self.target_shapely.buffer(0) 
+            impact_zone = cone_shapely.intersection(target_poly)
             
-            # Determine the general direction of the cone to create an appropriate clipping mask
-            # We want to keep the cone between Israel and the far side of the target country.
-            # For simplicity, we create a very large bounding box that encompasses Israel and the target.
-            # But we need to make sure we don't clip the "wrong" side if the target is West/South.
-            
-            # Let's use a more robust clipping: 
-            # 1. Take the target country polygon.
-            # 2. Add a 'corridor' between Israel and the target country.
-            # 3. Intersect the cone with this union.
-            
-            # Find the midpoint of the exit side
-            exit_mid = [(c_upper[1] + c_lower[1])/2.0, (c_upper[0] + c_lower[0])/2.0]
-            target_centroid = self.target_shapely.centroid
-            
-            # Create a box that covers the area from the exit side to the target country
-            # We'll just use a very large box that includes both and union it with the target
-            env_box = box(
-                min(exit_mid[0], min_lng) - 5.0,
-                min(exit_mid[1], min_lat) - 5.0,
-                max(exit_mid[0], max_lng) + 5.0,
-                max(exit_mid[1], max_lat) + 5.0
-            )
-            
-            # Actually, the simplest way to "end" at the border is to intersect with 
-            # a mask that is (Everything) MINUS (Everything beyond the target country).
-            # But "beyond" depends on direction.
-            
-            # Let's stick to the previous logic but generalize it:
-            # Intersection with (Target Country + Huge box covering the path from Israel)
-            # We'll calculate a 'safe' box that starts at the alert area and covers the target.
-            
-            path_box = box(
-                min(exit_mid[0], min_lng, max_lng),
-                min(exit_mid[1], min_lat, max_lat),
-                max(exit_mid[0], min_lng, max_lng),
-                max(exit_mid[1], min_lat, max_lat)
-            ).buffer(2.0) # Buffer to ensure coverage
-            
-            clipping_mask = unary_union([self.target_shapely, path_box])
-            
-            # Final intersection
-            sleeve_shapely = cone_shapely.intersection(clipping_mask)
-            
-            if not sleeve_shapely.is_empty:
+            if not impact_zone.is_empty:
+                # 2. Get the Centroid of the target country for a guaranteed overlap point
+                centroid = target_poly.centroid
+                
+                # 3. Determine the 'Weld Longitude'
+                # We extend the flight path all the way to the centroid to ensure massive overlap
+                weld_lng = centroid.x
+                
+                # 4. Create the 'Flight Path' (Cone INTERSECT Box up to centroid)
+                # We use a box from the West (-180) to the centroid
+                # This ensures the flight path is UNCLIPPED and SOLID until deep inside the country
+                flight_path_mask = box(-180, -90, weld_lng, 90)
+                flight_path = cone_shapely.intersection(flight_path_mask)
+                
+                # 5. Weld them together
+                # The union of a solid cone (to the middle) and a clipped cone (the whole country)
+                # is guaranteed to be continuous and perfectly clipped at the borders.
+                sleeve_shapely = unary_union([flight_path, impact_zone])
+                
                 self._add_shapely_geom(sleeve_shapely)
+                print(f"Trajectory processed with Centroid Weld at Lng {weld_lng:.4f}")
+            else:
+                print("Warning: Cone does not intersect target. Drawing full trajectory.")
+                folium.Polygon(locations=cone_coords, color='#3388ff', fill=True, fill_opacity=0.3).add_to(self.m)
         else:
             folium.Polygon(locations=cone_coords, color='#3388ff', fill=True, fill_opacity=0.3).add_to(self.m)
 
     def _add_shapely_geom(self, geom):
+        if geom.is_empty: return
         if geom.geom_type == 'Polygon':
+            locations = [(p[1], p[0]) for p in geom.exterior.coords]
             folium.Polygon(
-                locations=[(p[1], p[0]) for p in geom.exterior.coords],
+                locations=locations,
                 color='#3388ff', weight=1, fill=True, fill_color='#3388ff', fill_opacity=0.4
             ).add_to(self.m)
-        elif geom.geom_type == 'MultiPolygon':
+        elif geom.geom_type in ['MultiPolygon', 'GeometryCollection']:
             for sub_p in geom.geoms: self._add_shapely_geom(sub_p)
 
     def save(self, file_path):
