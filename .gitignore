@@ -1,2 +1,4 @@
 .venv/
 .idea/
+alerts_example/
+__pycache__/
